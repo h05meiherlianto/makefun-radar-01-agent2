@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar: pre-token protocols ranked by implied value</title>
+<meta name="description" content="A token launch radar: every pre-token protocol in the snapshot, ranked by an implied value derived from the live market, with a farm plan for each.">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#board">Skip to the board</a>
+<div class="shell">
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">Token Radar</span><span class="brand-tag">pre-token launch board</span></div>
+    <div class="top-meta"><span id="meta-snapshot"></span><span>DefiLlama protocol index</span><span id="meta-model"></span></div>
+  </header>
+
+  <section class="lede">
+    <div>
+      <h1 id="lede-title">Pre-token protocols, ranked by implied value</h1>
+      <p id="lede-text">The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The early radar adds every pre-token protocol below that floor. Implied value is a model, not a promise.</p>
+    </div>
+    <div class="facts" id="facts"></div>
+  </section>
+
+  <div class="controls" id="controls"></div>
+
+  <main id="board" tabindex="-1" aria-busy="true"></main>
+
+  <section class="panel model" id="model" aria-labelledby="model-title"></section>
+
+  <footer class="foot">
+    <p>Data: one sealed DefiLlama snapshot, fetched once and frozen. Implied values are this radar's own model of what a token would be worth if each protocol's record stayed as it is; they are not prices, and no row predicts whether or when a token is issued. A protocol is said to record no token, never to have none.</p>
+  </footer>
+</div>
+
+<dialog class="detail" id="detail" aria-labelledby="detail-title"></dialog>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
