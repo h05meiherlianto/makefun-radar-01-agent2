@@ -106,7 +106,8 @@
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
       { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes; a claim that asks you to pay first is a scam.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
       { text: 'When you leave, withdraw in two steps a day apart and keep a $10 position until the next snapshot passes, so a late snapshot still counts you.', cost: 'about ' + gasUsd(gas) + ' of gas to exit', time: '15 minutes across two days' },
-      { text: 'Write the wallet, the dates and every transaction hash in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' }
+      { text: 'Write the wallet, the dates and every transaction hash in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' },
+      { text: 'Budget for the whole plan: $' + capital + ' of capital stays in the position, and gas is about ' + gasUsd(gas) + ' a transaction across roughly ' + (2 + Math.ceil(hold / 7)) + ' transactions over ' + hold + ' days, so set aside about $' + Math.round(capital + gas * (2 + Math.ceil(hold / 7))) + ' in total and never farm with money you need back sooner.', cost: 'about $' + Math.round(capital + gas * (2 + Math.ceil(hold / 7))) + ' all-in, capital included', time: hold + ' days end to end' }
     ];
   }
 
@@ -180,12 +181,46 @@
   document.getElementById('lede-text').textContent =
     'The watchlist is the floor: ' + d.watchlist_size + ' protocols with at least ' + shortUsd(d.floor_usd) +
     ' of TVL and no token on record. The early radar adds ' + d.early_size +
-    ' more pre-token protocols below that floor. Implied value is a model, not a promise.';
+    ' more genuinely pre-token protocols below that floor; wrapped, staked and bridged products of tokens that already trade are set aside, however large. Implied value is a model, not a promise.';
   document.getElementById('facts').innerHTML =
     '<div class="fact"><span>Watchlist covered</span><b class="green num">' + d.watchlist_size + ' / ' + d.watchlist_size + '</b></div>' +
     '<div class="fact"><span>Rows ranked</span><b class="num">' + d.board_size + '</b></div>' +
     '<div class="fact"><span>Early below the floor</span><b class="num">' + d.early_size + '</b></div>' +
-    '<div class="fact"><span>Total implied value</span><b class="amber num">' + shortUsd(d.total_implied_usd) + '</b></div>';
+    '<div class="fact"><span>Total implied value</span><b class="amber num">' + shortUsd(d.total_implied_usd) + '</b></div>' +
+    '<div class="fact"><span>Wrapped / bridged set aside</span><b class="num">' + d.excluded_size + '</b></div>' +
+    '<div class="fact"><span>Live-token protocols apart</span><b class="num">' + d.live_size + '+</b></div>';
+
+  // ------------------------------------------------------------ insights
+  (function () {
+    function agg(keyFn) {
+      var m = {};
+      d.rows.forEach(function (r) { var k = keyFn(r); if (k) m[k] = (m[k] || 0) + impliedOf(r); });
+      return Object.keys(m).map(function (k) { return { k: k, v: m[k] }; }).sort(function (x, y) { return y.v - x.v; });
+    }
+    var movers = d.rows.filter(function (r) { return r.change_7d !== null; }).slice()
+      .sort(function (x, y) { return y.change_7d - x.change_7d; }).slice(0, 5);
+    var cats = agg(function (r) { return r.category || 'Uncategorised'; }).slice(0, 5);
+    var catMax = cats.length ? cats[0].v : 1;
+    var chainAgg = {};
+    d.rows.forEach(function (r) { r.chains.forEach(function (c) { chainAgg[c] = (chainAgg[c] || 0) + 1; }); });
+    var chainsTop = Object.keys(chainAgg).map(function (k) { return { k: k, v: chainAgg[k] }; })
+      .sort(function (x, y) { return y.v - x.v; }).slice(0, 5);
+    var queue = d.rows.slice().sort(function (x, y) { return y.signal_score - x.signal_score || x.rank - y.rank; }).slice(0, 5);
+    function rows(list, fmt) {
+      return list.map(function (x) { return '<div class="row"><b>' + esc(x.k) + '</b><span class="num">' + fmt(x) + '</span></div>'; }).join('');
+    }
+    document.getElementById('insights').innerHTML =
+      '<div class="insight"><h3>Fastest 7d momentum</h3>' + movers.map(function (r) {
+        return '<div class="row"><b>#' + r.rank + ' ' + esc(r.name) + '</b><span class="num ' + pctClass(r.change_7d) + '">' + shortPct(r.change_7d) + '</span></div>';
+      }).join('') + '</div>' +
+      '<div class="insight"><h3>Implied value by category</h3>' + cats.map(function (x) {
+        return '<div class="row"><b>' + esc(x.k) + '</b><span class="num">' + shortUsd(x.v) + '</span></div><div class="share"><i style="width:' + Math.max(3, Math.round(x.v / catMax * 100)) + '%"></i></div>';
+      }).join('') + '</div>' +
+      '<div class="insight"><h3>Chain exposure (protocols)</h3>' + rows(chainsTop, function (x) { return x.v; }) + '</div>' +
+      '<div class="insight"><h3>Farm queue · signal score</h3>' + queue.map(function (r) {
+        return '<div class="row"><b>#' + r.rank + ' ' + esc(r.name) + '</b><span class="num">' + r.signal_score + '/100 · $' + Math.round(r.farm_capital_usd + r.farm_gas_usd) + ' all-in</span></div>';
+      }).join('') + '</div>';
+  })();
 
   // ------------------------------------------------------------ controls
   function optionList(values, selected) {
@@ -230,6 +265,7 @@
       else if (key === 'change') { x = a.change_7d === null ? -Infinity : a.change_7d; y = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { x = a.age_days === null ? -1 : a.age_days; y = b.age_days === null ? -1 : b.age_days; }
       else if (key === 'implied') { x = impliedOf(a); y = impliedOf(b); }
+      else if (key === 'signal') { x = a.signal_score; y = b.signal_score; }
       else { x = a.rank; y = b.rank; }
       if (x < y) return -1 * dir;
       if (x > y) return 1 * dir;
@@ -259,15 +295,16 @@
         '<td class="num ' + pctClass(r.change_7d) + '">' + shortPct(r.change_7d) + '</td>' +
         '<td class="num">' + ageLabel(r.age_days) + '</td>' +
         '<td class="num">' + multipleFor(r).toFixed(2) + '×</td>' +
-        '<td><div class="implied"><span class="bar"><i style="width:' + pct + '%"></i></span><b class="num">' + shortUsd(imp) + '</b></div></td>' +
+        '<td><div class="implied"><span class="bar"><i style="width:' + pct + '%"></i></span><span><b class="num">' + shortUsd(imp) + '</b><br><span class="band">band ' + shortUsd(r.band_low_usd) + '–' + shortUsd(r.band_high_usd) + '</span></span></div></td>' +
+        '<td class="num"><span class="signal"><span class="meter"><i style="width:' + r.signal_score + '%"></i></span>' + r.signal_score + '</span></td>' +
         '<td>' + (r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge early">Early</span>') + '</td>' +
         '</tr>';
     }).join('');
     return '<div class="panel table-wrap"><table>' +
-      '<caption>Every rankable pre-token protocol in the snapshot, strongest implied value first. Click a row for its model and farm plan.</caption>' +
+      '<caption>Every genuinely pre-token protocol (wrapped, staked and bridged products set aside) in the snapshot, strongest implied value first. Click a row for its model and farm plan.</caption>' +
       '<thead><tr>' + sortHead('rank', 'Rank', 'num') + sortHead('name', 'Protocol') + sortHead('tvl', 'TVL', 'num') +
       sortHead('change', '7d', 'num') + sortHead('age', 'Age', 'num') + '<th class="num">Multiple</th>' +
-      sortHead('implied', 'Implied value') + '<th>Board</th></tr></thead>' +
+      sortHead('implied', 'Implied value · p25–p75 band') + sortHead('signal', 'Signal', 'num') + '<th>Board</th></tr></thead>' +
       '<tbody>' + body + '</tbody></table></div>';
   }
 
@@ -361,6 +398,9 @@
       '<div><span>Maturity · ' + ageLabel(row.age_days) + '</span><b class="num">' + b.maturityMult.toFixed(2) + '×</b></div>' +
       '<div><span>Chain breadth · ' + row.chains.length + ' chain' + (row.chains.length === 1 ? '' : 's') + '</span><b class="num">' + b.breadthMult.toFixed(2) + '×</b></div>' +
       '<div class="total"><span>Implied value</span><b class="num">' + fullUsd(b.implied) + '</b></div>' +
+      '<div><span>Scenario band p25–p75</span><b class="num">' + shortUsd(row.band_low_usd) + ' – ' + shortUsd(row.band_high_usd) + '</b><span>same row at its category live quartiles</span></div>' +
+      '<div><span>Signal score</span><b class="num">' + row.signal_score + ' / 100</b><span>TVL scale, momentum, maturity, breadth</span></div>' +
+      '<div><span>Farm budget all-in</span><b class="num">$' + Math.round(row.farm_capital_usd + row.farm_gas_usd) + '</b><span>$' + row.farm_capital_usd + ' capital + about $' + row.farm_gas_usd.toFixed(2) + ' gas</span></div>' +
       '</div><p class="sub" style="margin:12px 0 0">This page recomputes the value from the row itself — the factors are shown rounded to two decimals, the total uses their full precision: ' + fullUsd(row.tvl_usd) + ' × ' + b.catMult.toFixed(2) + ' × ' + b.growthMult.toFixed(2) + ' × ' + b.maturityMult.toFixed(2) + ' × ' + b.breadthMult.toFixed(2) + ' = ' + fullUsd(b.implied) + '. The same number is in board.json. It is an estimate, not a price.</p></div>' +
       '<div class="detail-section"><h3>Farm plan</h3><ol class="steps">' + steps + '</ol>' +
       '<p class="sub" style="margin:14px 0 0">A plan for a position, not financial advice. Never pay to claim an airdrop; verify every link on the protocol\'s own page.</p></div>';
@@ -383,7 +423,7 @@
       'growth multiplier = 1 + clamp(7d change, ' + M.growth_floor + '%, ' + M.growth_cap + '%) × ' + M.growth_weight + '<br>' +
       'maturity multiplier = ' + M.maturity_floor + ' + min(age, ' + M.maturity_days + ' days) / ' + M.maturity_days + ' × ' + M.maturity_range + ' &nbsp;·&nbsp; unreported age counts as ' + M.unknown_age_days + ' days<br>' +
       'breadth multiplier = 1 + ' + M.breadth_per_chain + ' × min(chains − 1, ' + M.breadth_max_extra + ')</div>' +
-      '<p>Live token — what the market already values — is the largest live-token protocols by market cap, shown on its own tab. The board ranks the pre-token set only: ' + d.board_size + ' rows, watchlist first by value and the early set alongside it. No protocol name is special-cased; the same function scores every row.</p>' +
+      '<p>Live token — what the market already values — is the largest live-token protocols by market cap, shown on its own tab. The board ranks the pre-token set only: ' + d.board_size + ' rows, watchlist first by value and the early set alongside it. No protocol name is special-cased; the same function scores every row. Wrapped, staked and bridged products of tokens that already trade are set aside before scoring (' + d.excluded_size + ' of them), exactly as the house watchlist rule sets them aside, so a canonical bridge cannot top a pre-token board on size alone. Each row also carries a p25–p75 scenario band from its category live multiples and a 0–100 signal score (log-TVL scale, momentum, maturity, breadth), kept separate from value so a small fast protocol can out-signal a large slow one.</p>' +
       '<h3 style="margin:18px 0 4px;font-size:15px">Multiples derived from this snapshot</h3>' +
       '<div class="mult-grid">' + mults + '</div>' +
       '<p class="sub">Overall live median: ' + d.multiples.overall.toFixed(2) + '× across ' + d.multiples.overall_n + ' live-token protocols. Model version ' + d.model_version + ' · Snapshot ' + d.as_of + ' · Source: ' + esc(d.source) + '.</p>';

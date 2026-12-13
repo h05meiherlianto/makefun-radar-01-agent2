@@ -1,4 +1,4 @@
-// The token radar's model (radar-2): one sealed snapshot in, one ranked board out.
+// The token radar's model (radar-3): one sealed snapshot in, one ranked board out.
 //
 // The board ranks every pre-token protocol the snapshot carries that is not an exchange and not a
 // versioned pool: the watchlist (the floor) plus every pre-token protocol below it, strongest implied
@@ -74,11 +74,13 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** One category's multiple, derived from the live market, with its sample size. */
 export interface CategoryMultiple {
   multiple: number;
+  p25: number;
+  p75: number;
   n: number;
 }
 
@@ -121,6 +123,11 @@ export interface BoardRow {
     maturity_multiplier: number;
     breadth_multiplier: number;
     age_days: number | null;
+    band_low_usd: number;
+    band_high_usd: number;
+    signal_score: number;
+    farm_capital_usd: number;
+    farm_gas_usd: number;
   };
   farm_steps: string[];
 }
@@ -142,6 +149,11 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
+  band_low_usd: number;
+  band_high_usd: number;
+  signal_score: number;
+  farm_capital_usd: number;
+  farm_gas_usd: number;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value. */
@@ -167,6 +179,7 @@ export interface RadarData {
   board_size: number;
   early_size: number;
   live_size: number;
+  excluded_size: number;
   total_implied_usd: number;
   rows: RadarRow[];
   live: LiveRow[];
@@ -212,9 +225,31 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
-/** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool. */
+const PRODUCT_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+const PRODUCT_WORD = /\b(wrapped|staked|staking)\b/i;
+const EXCHANGE_PREFIX = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
+
+/**
+ * Whether a protocol is one the board may rank. The house watchlist rule is applied to the whole
+ * board, not just the floor: a wrapped, staked or bridged product of a token that already trades
+ * (WBTC, a canonical bridge, an exchange's staking product) is set aside, however large its TVL,
+ * because its token question is already answered. What remains is genuinely pre-token.
+ */
 export function isRankable(p: SnapshotProtocol): boolean {
-  return isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name);
+  return (
+    isPreToken(p) &&
+    !PRODUCT_CATEGORIES.has(p.category ?? '') &&
+    !PRODUCT_WORD.test(p.name) &&
+    !EXCHANGE_PREFIX.test(p.name) &&
+    !VERSIONED.test(p.name)
+  );
+}
+
+/** The q-th percentile (0..1) of a sorted list, nearest-rank. */
+export function percentile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const at = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1));
+  return sorted[at]!;
 }
 
 /**
@@ -242,17 +277,35 @@ export function deriveMultiples(snapshot: Snapshot, model: ModelConstants = MODE
   for (const [key, list] of [...byCategory.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     list.sort((a, b) => a - b);
     const useOwn = list.length >= model.multiple_min_sample;
-    out[key] = { multiple: round4(clamp(useOwn ? median(list) : overall)), n: list.length };
+    out[key] = {
+      multiple: round4(clamp(useOwn ? median(list) : overall)),
+      p25: round4(clamp(useOwn ? percentile(list, 0.25) : percentile(all, 0.25))),
+      p75: round4(clamp(useOwn ? percentile(list, 0.75) : percentile(all, 0.75))),
+      n: list.length,
+    };
   }
   return { by_category: out, overall: round4(clamp(overall)), overall_n: all.length };
 }
 
 /** The multiple one protocol is scored with: its category's, or the overall live median. */
-export function multipleFor(p: SnapshotProtocol, multiples: DerivedMultiples): { multiple: number; n: number } {
+export function multipleFor(p: SnapshotProtocol, multiples: DerivedMultiples): CategoryMultiple {
   const key = p.category ?? 'Uncategorised';
   const entry = multiples.by_category[key];
   if (entry !== undefined) return entry;
-  return { multiple: multiples.overall, n: multiples.overall_n };
+  return { multiple: multiples.overall, p25: multiples.overall, p75: multiples.overall, n: multiples.overall_n };
+}
+
+/**
+ * Signal score 0..100: how strongly the snapshot itself backs this row, separate from its value.
+ * Log-TVL scale (40), seven-day momentum (25), maturity (20) and chain breadth (15); a row with
+ * unreported growth or age scores the neutral middle of that part, never a bonus for missing data.
+ */
+export function signalScore(p: SnapshotProtocol, age: number | null): number {
+  const tvlPart = 40 * Math.min(1, Math.max(0, (Math.log10(Math.max(p.tvl_usd, 1)) - 6.7) / 2.8));
+  const growthPart = p.change_7d === null ? 12.5 : 25 * Math.min(1, Math.max(0, (p.change_7d + 20) / 60));
+  const agePart = age === null ? 10 : 20 * Math.min(1, age / 1095);
+  const breadthPart = 15 * Math.min(1, p.chains.length / 5);
+  return Math.round(tvlPart + growthPart + agePart + breadthPart);
 }
 
 /** The multipliers and the implied value one protocol gets under the model. */
@@ -261,9 +314,9 @@ export function impliedValue(
   asOf: string,
   multiples: DerivedMultiples,
   model: ModelConstants = MODEL,
-): { implied: number; catMult: number; catN: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; age: number | null } {
+): { implied: number; catMult: number; catN: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; age: number | null; bandLow: number; bandHigh: number; signal: number } {
   const age = ageDays(asOf, protocol.listed_at);
-  const { multiple: catMult, n: catN } = multipleFor(protocol, multiples);
+  const { multiple: catMult, p25, p75, n: catN } = multipleFor(protocol, multiples);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
@@ -271,8 +324,15 @@ export function impliedValue(
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const extraChains = Math.min(Math.max(protocol.chains.length - 1, 0), model.breadth_max_extra);
   const breadthMult = 1 + model.breadth_per_chain * extraChains;
-  const implied = Math.max(1, Math.round(protocol.tvl_usd * catMult * growthMult * maturityMult * breadthMult));
-  return { implied, catMult, catN, growthPct, growthMult, maturityMult, breadthMult, age };
+  const base = protocol.tvl_usd * growthMult * maturityMult * breadthMult;
+  const implied = Math.max(1, Math.round(base * catMult));
+  // Scenario band: the same row at its category's live p25 and p75 multiples, so the reader sees
+  // the spread the market itself shows instead of one point estimate dressed as certainty.
+  // Quartiles are winsorised to half-to-double the median: a category whose live tail runs to
+  // 10x would otherwise print a band wider than the estimate it is meant to qualify.
+  const bandLow = Math.max(1, Math.round(base * Math.max(Math.min(p25, catMult), catMult / 2)));
+  const bandHigh = Math.max(implied, Math.round(base * Math.min(Math.max(p75, catMult), catMult * 2)));
+  return { implied, catMult, catN, growthPct, growthMult, maturityMult, breadthMult, age, bandLow, bandHigh, signal: signalScore(protocol, age) };
 }
 
 /** The snapshot's protocol by slug. */
@@ -314,6 +374,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       maturity_multiplier: round4(s.v.maturityMult),
       breadth_multiplier: round4(s.v.breadthMult),
       age_days: s.v.age,
+      band_low_usd: s.v.bandLow,
+      band_high_usd: s.v.bandHigh,
+      signal_score: s.v.signal,
+      farm_capital_usd: capitalFor(s.p),
+      farm_gas_usd: round4(gasFor(chainOf(s.p)) * (2 + Math.ceil(holdDaysFor(s.v.age) / 7))),
     },
     farm_steps: farmSteps(s.p, s.v.age).map(stepText),
   }));
@@ -420,7 +485,7 @@ function weeklyFor(p: SnapshotProtocol): string {
 }
 
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived
+ * A protocol's farm plan: eight steps, each an action with a cost and a time. The plan is derived
  * from the protocol's own record (category, chains, TVL, age, growth), never from a hand-written
  * list of names. The second step names the protocol's own TVL and seven-day growth so the reader
  * sees why this position, now.
@@ -467,6 +532,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       cost: 'nothing but the log',
       time: '5 minutes',
     },
+    {
+      text: `Budget for the whole plan: $${capital} of capital stays in the position, and gas is about ${gasUsd(gas)} a transaction across roughly ${2 + Math.ceil(hold / 7)} transactions over ${hold} days, so set aside about $${Math.round(capital + gas * (2 + Math.ceil(hold / 7)))} in total and never farm with money you need back sooner.`,
+      cost: `about $${Math.round(capital + gas * (2 + Math.ceil(hold / 7)))} all-in, capital included`,
+      time: `${hold} days end to end`,
+    },
   ];
 }
 
@@ -510,6 +580,11 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
+    band_low_usd: row.model.band_low_usd,
+    band_high_usd: row.model.band_high_usd,
+    signal_score: row.model.signal_score,
+    farm_capital_usd: row.model.farm_capital_usd,
+    farm_gas_usd: row.model.farm_gas_usd,
   };
 }
 
@@ -530,6 +605,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     board_size: board.length,
     early_size: early,
     live_size: live.length,
+    excluded_size: snapshot.protocols.filter((p) => isPreToken(p) && !isRankable(p) && !snapshot.watchlist.includes(p.slug)).length,
     total_implied_usd: board.reduce((sum, r) => sum + r.implied_value_usd, 0),
     rows: board.map(radarRow),
     live,
